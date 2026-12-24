@@ -163,7 +163,7 @@ jobs:
           script: |
             # Assumes the repo is already cloned on the instance at this path —
             # see one-time EC2 setup notes.
-            cd ~/spring-petclinic-microservices
+            cd ~/Github-Actions-On-Microsercices-Application
 
             echo "Pulling latest repo (for docker-compose.yml + override)..."
             git pull
