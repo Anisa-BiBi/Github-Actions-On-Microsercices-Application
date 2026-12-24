@@ -161,8 +161,7 @@ jobs:
           key: ${{ secrets.EC2_SSH_KEY }}
           command_timeout: 15m
           script: |
-            # Assumes the repo is already cloned on the instance at this path —
-            # see one-time EC2 setup notes.
+            # Matches the actual clone location on the EC2 instance.
             cd ~/Github-Actions-On-Microsercices-Application
 
             echo "Pulling latest repo (for docker-compose.yml + override)..."
@@ -174,8 +173,14 @@ jobs:
             echo "Pulling updated service images..."
             docker compose pull
 
-            echo "Restarting stack..."
-            docker compose up -d --remove-orphans
+            # Only start the 7 core PetClinic microservices that matter for
+            # the CI/CD comparison — Zipkin/Prometheus/Grafana (observability)
+            # and genai-service (needs an OpenAI key you haven't set) are
+            # intentionally skipped to keep deploys fast and focused.
+            echo "Restarting core services..."
+            docker compose up -d --remove-orphans \
+              config-server discovery-server customers-service \
+              vets-service visits-service api-gateway admin-server
 
             echo "Current containers:"
             docker compose ps
