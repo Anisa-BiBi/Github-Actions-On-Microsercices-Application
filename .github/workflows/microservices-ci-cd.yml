@@ -86,17 +86,43 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service:
-          - config-server
-          - discovery-server
-          - customers-service
-          - vets-service
-          - visits-service
-          - api-gateway
-          - admin-server
+        # Each service needs its own EXPOSED_PORT build-arg (see docker-compose.yml),
+        # so the matrix carries service+port pairs together.
+        include:
+          - service: config-server
+            port: 8888
+          - service: discovery-server
+            port: 8761
+          - service: customers-service
+            port: 8081
+          - service: vets-service
+            port: 8083
+          - service: visits-service
+            port: 8082
+          - service: api-gateway
+            port: 8080
+          - service: admin-server
+            port: 9090
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      # This repo has ONE shared Dockerfile (docker/Dockerfile) for every
+      # service, not a per-service Dockerfile. It expects the build context
+      # to be the module's target/ folder and takes ARTIFACT_NAME +
+      # EXPOSED_PORT as build args (see pom.xml's buildDocker profile).
+      - name: Download built JAR from build-and-test
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.service }}-jar
+          path: spring-petclinic-${{ matrix.service }}/target
+
+      - name: Determine artifact name
+        id: artifact
+        run: |
+          JAR_FILE=$(find spring-petclinic-${{ matrix.service }}/target -maxdepth 1 -name '*.jar' | head -1)
+          echo "Found jar: $JAR_FILE"
+          echo "name=$(basename "$JAR_FILE" .jar)" >> "$GITHUB_OUTPUT"
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
@@ -107,10 +133,13 @@ jobs:
       - name: Build and push image (${{ matrix.service }})
         uses: docker/build-push-action@v5
         with:
-          context: ./spring-petclinic-${{ matrix.service }}
-          file: ./spring-petclinic-${{ matrix.service }}/Dockerfile
+          context: ./spring-petclinic-${{ matrix.service }}/target
+          file: ./docker/Dockerfile
           push: true
           provenance: false
+          build-args: |
+            ARTIFACT_NAME=${{ steps.artifact.outputs.name }}
+            EXPOSED_PORT=${{ matrix.port }}
           tags: |
             ${{ env.IMAGE_NAME }}:${{ matrix.service }}-latest
             ${{ env.IMAGE_NAME }}:${{ matrix.service }}-${{ github.sha }}
