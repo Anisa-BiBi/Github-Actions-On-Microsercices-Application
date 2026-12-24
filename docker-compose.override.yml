@@ -1,0 +1,31 @@
+# docker-compose.override.yml
+#
+# Docker Compose automatically merges this file with docker-compose.yml
+# when present in the same directory (no -f flags needed). It overrides
+# the "image:" field for each service to point at the images built and
+# pushed by microservices-ci-cd.yml, instead of the default
+# springcommunity/spring-petclinic-* images.
+#
+# Place this file at the repo root, alongside the existing docker-compose.yml.
+
+services:
+  config-server:
+    image: anisa2d6/github-actions-on-microservices-application:config-server-latest
+
+  discovery-server:
+    image: anisa2d6/github-actions-on-microservices-application:discovery-server-latest
+
+  customers-service:
+    image: anisa2d6/github-actions-on-microservices-application:customers-service-latest
+
+  vets-service:
+    image: anisa2d6/github-actions-on-microservices-application:vets-service-latest
+
+  visits-service:
+    image: anisa2d6/github-actions-on-microservices-application:visits-service-latest
+
+  api-gateway:
+    image: anisa2d6/github-actions-on-microservices-application:api-gateway-latest
+
+  admin-server:
+    image: anisa2d6/github-actions-on-microservices-application:admin-server-latest
