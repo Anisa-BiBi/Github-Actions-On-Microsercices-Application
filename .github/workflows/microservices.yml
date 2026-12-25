@@ -1,0 +1,186 @@
+name: Microservices CI/CD
+
+# Spring PetClinic Microservices -- multiple independently buildable Maven
+# modules, deployed together via docker-compose.
+#
+# REVISED: test, build, and image-push for each service now live in ONE
+# job per service (instead of two separate stage-level jobs linked by
+# `needs:`). This matters for failure isolation: GitHub Actions gates a
+# `needs:` dependency on the WHOLE upstream job succeeding, even when that
+# job is a matrix -- so with the old two-job design, one service failing
+# its test step skipped image-push and deploy for EVERY service, not just
+# the failing one. Combining test+build+push into a single matrix job
+# means each service's own pipeline runs to completion independently;
+# a failure in one service's steps never touches the other matrix legs.
+# The deploy job is also now set to run regardless of whether some
+# services failed (`if: always() && !cancelled()`), so services that
+# built successfully still get deployed/updated even if a sibling service
+# didn't -- the failing service's container simply keeps running its
+# previous image until it's fixed.
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch: {}
+
+env:
+  IMAGE_NAME: anisa2d6/github-actions-on-microservices-application
+
+jobs:
+  # ---------------- CI + CD per service: test, build, push - one self-contained job ----------------
+  build-test-push:
+    name: Test, Build & Push (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false   # one service's failure must not cancel the others' jobs --
+                          # and with CI+CD combined here, "the others' jobs" now
+                          # includes their build-and-push steps too, not just tests.
+      matrix:
+        # Each service needs its own EXPOSED_PORT build-arg for the shared
+        # Dockerfile (see docker-compose.yml for the canonical port list).
+        include:
+          - service: config-server
+            port: 8888
+          - service: discovery-server
+            port: 8761
+          - service: customers-service
+            port: 8081
+          - service: vets-service
+            port: 8083
+          - service: visits-service
+            port: 8082
+          - service: api-gateway
+            port: 8080
+          - service: admin-server
+            port: 9090
+    steps:
+      - name: Record job start
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - name: Cache Maven packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
+
+      # -am also builds required reactor dependencies (e.g. parent pom) without
+      # rebuilding every other microservice.
+      - name: Run tests (spring-petclinic-${{ matrix.service }})
+        run: ./mvnw -B -pl spring-petclinic-${{ matrix.service }} -am test
+
+      - name: Build package (spring-petclinic-${{ matrix.service }})
+        run: ./mvnw -B -pl spring-petclinic-${{ matrix.service }} -am package -DskipTests
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.service }}-jar
+          path: spring-petclinic-${{ matrix.service }}/target/*.jar
+          retention-days: 7
+
+      # ---- CD starts here, still inside the SAME job/matrix leg ----
+      # This repo has ONE shared Dockerfile (docker/Dockerfile) for every
+      # service, parameterized by ARTIFACT_NAME + EXPOSED_PORT build args.
+      # Only runs on pushes to main, not on PRs.
+      - name: Determine artifact name
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        id: artifact
+        run: |
+          JAR_FILE=$(find spring-petclinic-${{ matrix.service }}/target -maxdepth 1 -name '*.jar' | head -1)
+          echo "Found jar: $JAR_FILE"
+          echo "name=$(basename "$JAR_FILE" .jar)" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Docker Hub
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push image (${{ matrix.service }})
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: docker/build-push-action@v5
+        with:
+          context: ./spring-petclinic-${{ matrix.service }}/target
+          file: ./docker/Dockerfile
+          push: true
+          provenance: false
+          build-args: |
+            ARTIFACT_NAME=${{ steps.artifact.outputs.name }}
+            EXPOSED_PORT=${{ matrix.port }}
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ matrix.service }}-latest
+            ${{ env.IMAGE_NAME }}:${{ matrix.service }}-${{ github.sha }}
+
+      - name: Record job duration
+        if: always()
+        run: |
+          END=$(date +%s)
+          echo "Duration for ${{ matrix.service }}: $((END - JOB_START))s"
+
+  # ---------------- CD: deploy whatever images are currently available ----------------
+  deploy:
+    name: Deploy to EC2 (docker-compose)
+    needs: build-test-push
+    # Runs even if one or more services in build-test-push failed -- a
+    # failing service simply isn't redeployed (docker compose pull/up will
+    # reuse its last successfully pushed image), while every service that
+    # DID succeed still ships. This is the actual fix for the isolation gap:
+    # without always() here, ANY single service failure would skip deploy
+    # entirely for every service, same as the old two-job design.
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record deploy start
+        run: echo "DEPLOY_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: SSH into EC2, pull updated repo & images, restart stack
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 15m
+          script: |
+            # Matches the actual clone location on the EC2 instance.
+            cd ~/Github-Actions-On-Microsercices-Application
+
+            echo "Pulling latest repo (for docker-compose.yml + override)..."
+            git pull
+
+            echo "Logging in to Docker Hub..."
+            echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
+
+            echo "Pulling updated service images (services whose build failed just keep their previous image)..."
+            docker compose pull
+
+            # Only start the 7 core PetClinic microservices that matter for
+            # the CI/CD comparison -- Zipkin/Prometheus/Grafana (observability)
+            # and genai-service (needs an OpenAI key you haven't set) are
+            # intentionally skipped to keep deploys fast and focused.
+            echo "Restarting core services..."
+            docker compose up -d --remove-orphans \
+              config-server discovery-server customers-service \
+              vets-service visits-service api-gateway admin-server
+
+            echo "Current containers:"
+            docker compose ps
+
+      - name: Record deploy duration
+        if: always()
+        run: |
+          END=$(date +%s)
+          echo "Total deploy duration: $((END - DEPLOY_START))s"
