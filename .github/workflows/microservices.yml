@@ -41,8 +41,8 @@ jobs:
         # Each service needs its own EXPOSED_PORT build-arg for the shared
         # Dockerfile (see docker-compose.yml for the canonical port list).
         include:
-          - service: config-server
-            port: 8888
+         # - service: config-server
+          #  port: 8888
           - service: discovery-server
             port: 8761
           - service: customers-service
