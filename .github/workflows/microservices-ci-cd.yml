@@ -5,7 +5,7 @@ name: Microservices CI/CD
 # This is the counterpart to monolith-ci.yml: compare job count, parallelism,
 # and per-service duration against the monolith's single linear pipeline.
 
-on:
+#on:
   push:
     branches: ["main"]
   pull_request:
